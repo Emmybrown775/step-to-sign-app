@@ -14,6 +14,7 @@ import { getFullnodeUrl, SuiClient } from "@mysten/sui/client";
 import { fromHex, MIST_PER_SUI } from "@mysten/sui/utils";
 import { blake2b } from "blakejs";
 import { useErrorModal } from "../components/ErrorModal";
+import { useGlobalError } from "../providers/ErrorProvider";
 
 const NUS_SERVICE_UUID = "12345678-1234-5678-1234-123456789abc";
 const NUS_RX_CHARACTERISTIC_UUID = "87654321-4321-1234-4321-cba987654321"; // Write
@@ -42,7 +43,7 @@ export function useBLE() {
   const onConfirmSetPasswordAckCallback = useRef(null);
   const [recievedSequence, setRecievedSequence] = useState<string | null>(null);
   const [recievedState, setRecievedState] = useState<string | null>(null);
-  const { showError } = useErrorModal();
+  const { showError } = useGlobalError();
 
   // State to store BLE message chunks
   const [bleBuffer, setBleBuffer] = useState("");
