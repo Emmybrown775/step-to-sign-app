@@ -3,7 +3,7 @@ import { Colors } from "../constants/Colors";
 import { ThemedText } from "../components/ThemedText";
 import { Image, TextInput, View, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import CustomButton from "../components/CustomButton";
+
 import { useState } from "react";
 import { useAuthContext } from "../providers/AuthProvider";
 import { useBLEContext } from "../providers/BLEContext";
@@ -14,7 +14,7 @@ import { STATE } from "../hooks/useBluetooth";
 export default function Send() {
   const [amount, setAmount] = useState("");
   const [recipient, setRecipient] = useState("");
-  const { balance, user, suiUsdPrice } = useAuthContext();
+  const { balance, user } = useAuthContext();
   const { client, sendMessage, systemState, changeState } = useBLEContext();
 
   const handlePercentagePress = (percentage) => {
@@ -40,7 +40,7 @@ export default function Send() {
 
       const txString = Buffer.from(txBytes).toString("hex");
       sendMessage("<msg" + txString + ">");
-      // changeState(STATE.AWAITING_SIG);
+      changeState(STATE.AWAITING_SIG);
     } catch (error) {
       console.log(error);
     }
@@ -201,7 +201,7 @@ export default function Send() {
                   : Colors.dark.cardSecondary,
               opacity: amount && recipient ? 1 : 0.5,
             }}
-            disabled={!amount || !recipient || systemState != STATE.IDLE}
+            disabled={!amount || !recipient || systemState !== STATE.IDLE}
             onPress={() => generateMessageHex()}
           >
             <ThemedText
@@ -214,9 +214,9 @@ export default function Send() {
                 fontSize: 16,
               }}
             >
-              {systemState == STATE.IDLE ? "Send" : ""}
-              {systemState == STATE.AWAITING_SIG ? "Awaiting Sig..." : ""}
-              {systemState == STATE.BROADCASTING_TX ? "Broadcasting" : ""}
+              {systemState === STATE.IDLE ? "Send" : ""}
+              {systemState === STATE.AWAITING_SIG ? "Awaiting Sig..." : ""}
+              {systemState === STATE.BROADCASTING_TX ? "Broadcasting" : ""}
             </ThemedText>
           </TouchableOpacity>
         </View>

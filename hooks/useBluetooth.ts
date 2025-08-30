@@ -7,48 +7,20 @@ import {
 } from "react-native-ble-plx";
 import { Alert, PermissionsAndroid } from "react-native";
 import * as ExpoDevice from "expo-device";
-import BluetoothStateManager from "react-native-bluetooth-state-manager";
+import { BluetoothStateManager } from "react-native-bluetooth-state-manager";
 import { router } from "expo-router";
 import { Buffer } from "buffer";
 import { getFullnodeUrl, SuiClient } from "@mysten/sui/client";
-import { useAuthContext } from "../providers/AuthProvider";
 import { fromHex, MIST_PER_SUI } from "@mysten/sui/utils";
 import { blake2b } from "blakejs";
+import { useErrorModal } from "../components/ErrorModal";
 
-const NUS_SERVICE_UUID = "12345678-1234-1234-1234-123456789abc";
-const NUS_RX_CHARACTERISTIC_UUID = "87654321-4321-4321-4321-cba987654321"; // Write
-const NUS_TX_CHARACTERISTIC_UUID = "11111111-2222-3333-4444-555555555555"; // Notify
-const NUS_IMU_TX_CHARACTERISTIC_UUID = "6E400004-B5A3-F393-E0A9-E50E24DCCA9E";
-const FILE_TRANSFER_CHAR_UUID = "6E400005-B5A3-F393-E0A9-E50E24DCCA9E";
-const CONTROL_CHAR_UUID = "6E400006-B5A3-F393-E0A9-E50E24DCCA9E";
+const NUS_SERVICE_UUID = "12345678-1234-5678-1234-123456789abc";
+const NUS_RX_CHARACTERISTIC_UUID = "87654321-4321-1234-4321-cba987654321"; // Write
+const NUS_TX_CHARACTERISTIC_UUID = "11111111-2222-2222-4444-555555555555"; // Notify
 
 // BLE chunk size (MTU - 3 bytes for ATT header)
 const BLE_CHUNK_SIZE = 20;
-
-// IMU data structure matching ESP32
-export interface IMUData {
-  timestamp: number;
-  ax: number;
-  ay: number;
-  az: number;
-  gx: number;
-  gy: number;
-  gz: number;
-  label: string;
-}
-
-interface IMUBatch {
-  samples: IMUData[];
-  count: number;
-}
-
-// Training-specific interfaces
-export interface TrainingSession {
-  gestureName: string;
-  data: IMUData[];
-  isActive: boolean;
-  targetSamples: number;
-}
 
 export enum STATE {
   IDLE,
@@ -64,26 +36,13 @@ export function useBLE() {
   const [passwordPresent, setPasswordPresent] = useState<boolean>(false);
 
   const [systemState, setSystemState] = useState<STATE>(STATE.IDLE);
-  const [imuStreamingEnabled, setImuStreamingEnabled] = useState(false);
-  const [imuData, setImuData] = useState<IMUData[]>([]);
-  const imuDataRef = useRef<IMUData[]>([]);
-  const allImuDataRef = useRef<IMUData[]>([]); // Store ALL data here
   const client = new SuiClient({ url: getFullnodeUrl("testnet") });
-  const maxDisplaySamples = 500; // How many to show in UI
-  const maxTotalSamples = 100000;
   const connectedDeviceRef = useRef<Device | null>(null);
   const onTrainAckCallBack = useRef(null);
   const onConfirmSetPasswordAckCallback = useRef(null);
   const [recievedSequence, setRecievedSequence] = useState<string | null>(null);
   const [recievedState, setRecievedState] = useState<string | null>(null);
-
-  // Training-specific state
-  const [currentTrainingSession, setCurrentTrainingSession] =
-    useState<TrainingSession | null>(null);
-  const [trainingData, setTrainingData] = useState<Map<string, IMUData[]>>(
-    new Map(),
-  );
-  const trainingSessionRef = useRef<TrainingSession | null>(null);
+  const { showError } = useErrorModal();
 
   // State to store BLE message chunks
   const [bleBuffer, setBleBuffer] = useState("");
@@ -123,7 +82,7 @@ export function useBLE() {
         return;
       }
 
-      if (device.name && device.name.includes("Step-to-")) {
+      if (device.name && device.name.includes("STS")) {
         setAllDevices((prevState) => {
           return prevState.some((d) => d.id === device.id)
             ? prevState
@@ -166,32 +125,6 @@ export function useBLE() {
     data.includes(">") &&
     data.indexOf("<") < data.indexOf(">");
 
-  // Parse binary IMU data
-  const parseIMUData = useCallback((buffer: Buffer): IMUData | null => {
-    try {
-      if (buffer.length !== 18) {
-        console.warn(`Invalid IMU data length: ${buffer.length}, expected 18`);
-        return null;
-      }
-
-      // Parse according to the C struct layout
-      const timestamp = buffer.readUInt32LE(0);
-      const ax = buffer.readInt16LE(4) / 1000.0; // Scale back from integer
-      const ay = buffer.readInt16LE(6) / 1000.0;
-      const az = buffer.readInt16LE(8) / 1000.0;
-      const gx = buffer.readInt16LE(10) / 1000.0;
-      const gy = buffer.readInt16LE(12) / 1000.0;
-      const gz = buffer.readInt16LE(14) / 1000.0;
-      const label = trainingSessionRef.current.gestureName;
-      const reserved = buffer.readUInt8(17);
-
-      return { timestamp, ax, ay, az, gx, gy, gz, label };
-    } catch (error) {
-      console.error("Error parsing IMU data:", error);
-      return null;
-    }
-  }, []);
-
   const connectToDevice = async (device: Device) => {
     try {
       const deviceConnection = await bleManager.connectToDevice(device.id);
@@ -211,7 +144,7 @@ export function useBLE() {
       const message = "get_address";
       const base64Message = Buffer.from(message).toString("base64");
 
-      await deviceConnection.writeCharacteristicWithResponseForService(
+      await deviceConnection.writeCharacteristicWithoutResponseForService(
         NUS_SERVICE_UUID,
         NUS_RX_CHARACTERISTIC_UUID,
         base64Message,
@@ -268,20 +201,15 @@ export function useBLE() {
             setPublickKey("0x" + Buffer.from(hash).toString("hex"));
           } else if (fullMessage.startsWith("SIG:")) {
             const signature = fullMessage.replace("SIG:", "").split("msg");
-            if (signature[0] == "error") {
-              Alert.prompt("Wrong Password");
+            if (signature[0] === "error") {
               setSystemState(STATE.IDLE);
+              showError("Transaction Signing Failed", "Wrong Password");
             } else {
               setSystemState(STATE.BROADCASTING_TX);
               broadcastTX(signature[0], signature[1]);
             }
 
             console.log("✍️ Signature received:", signature);
-          } else if (fullMessage === "IMU_STOPPED") {
-            console.log("IMU stopped");
-            console.log("Got :" + getImuDataStats().totalSamples);
-            // Handle training session completion
-            handleIMUSessionStop();
           } else if (
             fullMessage === "TRAIN_ACK" &&
             onTrainAckCallBack.current
@@ -291,7 +219,7 @@ export function useBLE() {
             const strings = fullMessage.split("+");
             const state = strings[1];
 
-            if (state == "1") {
+            if (state === "1") {
               setPasswordPresent(true);
             } else {
               setPasswordPresent(false);
@@ -300,7 +228,7 @@ export function useBLE() {
             const strings = fullMessage.split("+");
             const state = strings[1];
 
-            if (state == "1") {
+            if (state === "1") {
               onConfirmSetPasswordAckCallback.current(true);
             } else {
               onConfirmSetPasswordAckCallback.current(false);
@@ -340,92 +268,6 @@ export function useBLE() {
       callback(active);
   };
 
-  // Handle IMU session stop for training
-  const handleIMUSessionStop = useCallback(() => {
-    if (trainingSessionRef.current) {
-      const session = trainingSessionRef.current;
-      console.log(
-        `Training session for ${session.gestureName} completed with ${session.data.length} samples`,
-      );
-
-      // Update training data map
-      setTrainingData((prev) => {
-        const newMap = new Map(prev);
-        newMap.set(session.gestureName, [...session.data]);
-        return newMap;
-      });
-
-      // Clear current session
-      setCurrentTrainingSession(null);
-      trainingSessionRef.current = null;
-      setImuStreamingEnabled(false);
-    }
-  }, []);
-
-  // Callback for IMU data (binary) - Enhanced for training
-  const imuDataCallback = useCallback(
-    (error: BleError | null, characteristics: Characteristic | null) => {
-      if (error) {
-        console.error("IMU notification error", error);
-        return;
-      }
-
-      const base64Value = characteristics?.value;
-      if (base64Value) {
-        const buffer = Buffer.from(base64Value, "base64");
-        const parsed = parseIMUData(buffer);
-
-        if (parsed) {
-          console.log("📊 IMU Sample:", parsed);
-
-          // Store in the large buffer (keep up to maxTotalSamples)
-          allImuDataRef.current = [
-            ...allImuDataRef.current.slice(-(maxTotalSamples - 1)),
-            parsed,
-          ];
-
-          // Update UI state with recent samples only
-          setImuData((prev) => {
-            const newData = [...prev.slice(-(maxDisplaySamples - 1)), parsed];
-            imuDataRef.current = newData; // Keep ref in sync for compatibility
-            return newData;
-          });
-
-          // Handle training session data
-          if (
-            trainingSessionRef.current &&
-            trainingSessionRef.current.isActive
-          ) {
-            trainingSessionRef.current.data.push(parsed);
-
-            // Update the training session state
-            setCurrentTrainingSession((prev) => {
-              if (prev) {
-                return {
-                  ...prev,
-                  data: [...prev.data, parsed],
-                };
-              }
-              return prev;
-            });
-
-            // Check if we've reached the target samples
-            if (
-              trainingSessionRef.current.data.length >=
-              trainingSessionRef.current.targetSamples
-            ) {
-              console.log(
-                `Target samples reached for ${trainingSessionRef.current.gestureName}`,
-              );
-              stopTrainingSession();
-            }
-          }
-        }
-      }
-    },
-    [parseIMUData, maxDisplaySamples, maxTotalSamples, connectedDevice],
-  );
-
   const sendMessage = useCallback(async (message: string) => {
     const device = connectedDeviceRef.current;
 
@@ -439,7 +281,7 @@ export function useBLE() {
     try {
       if (message.length <= BLE_CHUNK_SIZE) {
         const base64Message = Buffer.from(message).toString("base64");
-        await device.writeCharacteristicWithResponseForService(
+        await device.writeCharacteristicWithoutResponseForService(
           NUS_SERVICE_UUID,
           NUS_RX_CHARACTERISTIC_UUID,
           base64Message,
@@ -454,7 +296,7 @@ export function useBLE() {
         const chunk = message.substring(i, i + BLE_CHUNK_SIZE);
         const base64Chunk = Buffer.from(chunk).toString("base64");
 
-        await device.writeCharacteristicWithResponseForService(
+        await device.writeCharacteristicWithoutResponseForService(
           NUS_SERVICE_UUID,
           NUS_RX_CHARACTERISTIC_UUID,
           base64Chunk,
@@ -468,205 +310,6 @@ export function useBLE() {
       throw error;
     }
   }, []);
-
-  const sendControlMessage = useCallback(async (message: string) => {
-    const device = connectedDeviceRef.current;
-
-    if (!device) {
-      console.error("❌ No device connected");
-      throw new Error("No device connected");
-    }
-
-    try {
-      if (message.length <= BLE_CHUNK_SIZE) {
-        const base64Message = Buffer.from(message).toString("base64");
-        await device.writeCharacteristicWithResponseForService(
-          NUS_SERVICE_UUID,
-          CONTROL_CHAR_UUID,
-          base64Message,
-        );
-        console.log("📤 Sent:", message);
-        return;
-      }
-
-      // For long messages, send in chunks
-      console.log("📤 Sending long message in chunks:", message);
-      for (let i = 0; i < message.length; i += BLE_CHUNK_SIZE) {
-        const chunk = message.substring(i, i + BLE_CHUNK_SIZE);
-        const base64Chunk = Buffer.from(chunk).toString("base64");
-
-        await device.writeCharacteristicWithResponseForService(
-          NUS_SERVICE_UUID,
-          CONTROL_CHAR_UUID,
-          base64Chunk,
-        );
-
-        console.log("📤 Sent chunk:", chunk);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-    } catch (error) {
-      console.error("❌ Send Error:", error);
-      throw error;
-    }
-  }, []);
-
-  const sendTransferMessage = useCallback(async (message: string) => {
-    const device = connectedDeviceRef.current;
-
-    if (!device) {
-      console.error("❌ No device connected");
-      throw new Error("No device connected");
-    }
-
-    console.log("📤 Sending message:", message, "to device:", device.id);
-
-    try {
-      if (message.length <= BLE_CHUNK_SIZE) {
-        const base64Message = Buffer.from(message).toString("base64");
-        await device.writeCharacteristicWithResponseForService(
-          NUS_SERVICE_UUID,
-          FILE_TRANSFER_CHAR_UUID,
-          base64Message,
-        );
-        console.log("📤 Sent:", message);
-        return;
-      }
-
-      // For long messages, send in chunks
-      console.log("📤 Sending long message in chunks:", message);
-      for (let i = 0; i < message.length; i += BLE_CHUNK_SIZE) {
-        const chunk = message.substring(i, i + BLE_CHUNK_SIZE);
-        const base64Chunk = Buffer.from(chunk).toString("base64");
-
-        await device.writeCharacteristicWithResponseForService(
-          NUS_SERVICE_UUID,
-          FILE_TRANSFER_CHAR_UUID,
-          base64Chunk,
-        );
-
-        console.log("📤 Sent chunk:", chunk);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-    } catch (error) {
-      console.error("❌ Send Error:", error);
-      throw error;
-    }
-  }, []);
-
-  // Training-specific functions
-  const startTrainingSession = useCallback(
-    async (gestureName: string, targetSamples: number = 1000) => {
-      if (!connectedDeviceRef.current) {
-        throw new Error("Device not connected");
-      }
-
-      console.log(`Starting training session for gesture: ${gestureName}`);
-
-      const newSession: TrainingSession = {
-        gestureName,
-        data: [],
-        isActive: true,
-        targetSamples,
-      };
-
-      setCurrentTrainingSession(newSession);
-      trainingSessionRef.current = newSession;
-      setImuStreamingEnabled(true);
-
-      // Send command to start IMU streaming
-      await sendMessage("start_imu");
-
-      return newSession;
-    },
-    [],
-  );
-
-  const stopTrainingSession = useCallback(async () => {
-    if (!trainingSessionRef.current) {
-      console.log("No active training session to stop");
-      return;
-    }
-
-    console.log(
-      `Stopping training session for ${trainingSessionRef.current.gestureName}`,
-    );
-
-    // Send command to stop IMU streaming
-    await sendMessage("stop_imu");
-
-    // The handleIMUSessionStop will be called when we receive the IMU_STOPPED message
-  }, []);
-
-  const getTrainingSessionProgress = useCallback(() => {
-    if (!currentTrainingSession) return 0;
-    return (
-      (currentTrainingSession.data.length /
-        currentTrainingSession.targetSamples) *
-      100
-    );
-  }, [currentTrainingSession]);
-
-  const getTrainingDataForGesture = useCallback(
-    (gestureName: string) => {
-      return trainingData.get(gestureName) || [];
-    },
-    [trainingData],
-  );
-
-  const getAllTrainingData = useCallback(() => {
-    const allData: { [gestureName: string]: IMUData[] } = {};
-    trainingData.forEach((data, gestureName) => {
-      allData[gestureName] = data;
-    });
-    return allData;
-  }, [trainingData]);
-
-  const clearTrainingData = useCallback((gestureName?: string) => {
-    if (gestureName) {
-      setTrainingData((prev) => {
-        const newMap = new Map(prev);
-        newMap.delete(gestureName);
-        return newMap;
-      });
-    } else {
-      setTrainingData(new Map());
-    }
-  }, []);
-
-  const getAllImuData = useCallback<() => IMUData[]>(() => {
-    return allImuDataRef.current;
-  }, []);
-
-  const exportImuData = useCallback(() => {
-    const data = allImuDataRef.current;
-    console.log(`Exporting ${data.length} IMU samples`);
-    return {
-      totalSamples: data.length,
-      data: data,
-      exportTime: new Date().toISOString(),
-    };
-  }, []);
-
-  const clearIMUData = () => {
-    setImuData([]);
-    allImuDataRef.current = []; // Clear the large buffer too
-    imuDataRef.current = []; // Clear compatibility ref
-  };
-
-  // Function to get data statistics
-  const getImuDataStats = useCallback(() => {
-    const allData = allImuDataRef.current;
-    const displayData = imuData;
-
-    return {
-      totalSamples: allData.length,
-      displaySamples: displayData.length,
-      memoryUsageKB: Math.round((allData.length * 32) / 1024), // Rough estimate
-      oldestTimestamp: allData.length > 0 ? allData[0].timestamp : null,
-      newestTimestamp:
-        allData.length > 0 ? allData[allData.length - 1].timestamp : null,
-    };
-  }, [imuData]);
 
   // Updated sendMessage function to handle chunking
 
@@ -747,8 +390,6 @@ export function useBLE() {
     disconnectFromDevice,
     checkBluetoothState,
     sendMessage,
-    sendControlMessage,
-    sendTransferMessage,
     publicKey,
     passwordPresent,
     client,
@@ -756,28 +397,8 @@ export function useBLE() {
     changeState,
 
     // IMU-related exports
-    imuStreamingEnabled,
-    imuData,
-    clearIMUData,
-    getAllImuData,
-    exportImuData,
-    getImuDataStats,
 
     // Training-specific exports
-    currentTrainingSession,
-    startTrainingSession,
-    stopTrainingSession,
-    getTrainingSessionProgress,
-    getTrainingDataForGesture,
-    getAllTrainingData,
-    clearTrainingData,
-    trainingData: Array.from(trainingData.entries()).reduce(
-      (obj, [key, value]) => {
-        obj[key] = value;
-        return obj;
-      },
-      {} as { [key: string]: IMUData[] },
-    ),
     waitForTrainAck,
     waitForConfirmSetPasswordAck,
     recievedSequence,

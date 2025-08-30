@@ -26,7 +26,6 @@ export default function FirstTimePasswordSetup() {
   const [confirmPassword, setConfirmPassword] = useState<string>("");
   const [newReceivedSequence, setNewReceivedSequence] = useState<string>("");
   const [step, setStep] = useState<Step>("welcome");
-  const [loading, setLoading] = useState<boolean>(false);
   const {
     sendMessage,
     waitForConfirmSetPasswordAck,

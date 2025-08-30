@@ -9,8 +9,7 @@ import {
 import { ThemedText } from "../../components/ThemedText";
 import { Colors } from "../../constants/Colors";
 import { Ionicons } from "@expo/vector-icons";
-import { useBLEContext } from "../../providers/BLEContext";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { router } from "expo-router";
 import { useAuthContext } from "../../providers/AuthProvider";
 
@@ -111,6 +110,9 @@ export default function Index() {
             <TouchableOpacity
               className="flex-grow justify-center items-center py-5 rounded-2xl"
               style={{ backgroundColor: Colors.dark.cardSecondary }}
+              onPress={() => {
+                router.push("/recieve");
+              }}
             >
               <Ionicons name="qr-code" color={Colors.dark.text} size={28} />
               <ThemedText className="mt-2" style={{ fontWeight: "600" }}>
