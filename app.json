@@ -38,6 +38,13 @@
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "b2cce2ae-ff3d-4d87-b4c8-3c96953ade51"
+      }
+    },
+    "owner": "emmybrown775"
   }
 }

@@ -2,7 +2,7 @@ import { Tabs } from "expo-router";
 import { Colors } from "../../constants/Colors";
 import { Ionicons } from "@expo/vector-icons";
 
-export default function () {
+export default function Layout() {
   return (
     <Tabs
       screenOptions={{
